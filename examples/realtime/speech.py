@@ -6,6 +6,8 @@ import wave
 import base64
 import asyncio
 import argparse
+import os
+import tempfile
 from pathlib import Path
 
 from openai import AsyncOpenAI
@@ -32,23 +34,35 @@ async def speak(text: str, path: Path) -> None:
         )
         await connection.response.create()
         audio_bytes = 0
-        with wave.open(str(path), "wb") as output:
-            output.setnchannels(1)
-            output.setsampwidth(2)
-            output.setframerate(24000)
-            async for event in connection:
-                if event.type == "error":
-                    raise RuntimeError("Realtime rejected the speech request")
-                if event.type == "response.output_audio.delta":
-                    data = base64.b64decode(event.delta, validate=True)
-                    output.writeframesraw(data)
-                    audio_bytes += len(data)
-                elif event.type == "response.done":
-                    if event.response.status != "completed" or not audio_bytes:
-                        raise RuntimeError("Speech generation did not complete")
-                    break
-            else:
-                raise RuntimeError("Realtime closed before completing speech")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="wb", suffix=".wav", prefix=f".{path.name}.", dir=path.parent, delete=False
+        )
+        temp_path = Path(temp_file.name)
+        temp_file.close()
+
+        try:
+            with wave.open(str(temp_path), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(24000)
+                async for event in connection:
+                    if event.type == "error":
+                        raise RuntimeError("Realtime rejected the speech request")
+                    if event.type == "response.output_audio.delta":
+                        data = base64.b64decode(event.delta, validate=True)
+                        output.writeframesraw(data)
+                        audio_bytes += len(data)
+                    elif event.type == "response.done":
+                        if event.response.status != "completed" or not audio_bytes:
+                            raise RuntimeError("Speech generation did not complete")
+                        break
+                else:
+                    raise RuntimeError("Realtime closed before completing speech")
+
+            os.replace(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
     print(f"Saved AI-generated speech: {path.resolve()}")
 
 
